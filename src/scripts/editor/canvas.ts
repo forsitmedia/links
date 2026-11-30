@@ -4,7 +4,7 @@ import { LayoutHistory, arrangeLayout, bounded, normalizeBlockDesign, designStyl
 import { TEXT_STYLE_OPTIONS } from './block-editor';
 import { NAME_ALIGN, FONT_IDS, type FontId } from '../../lib/types';
 import { FONTS, FONT_LABELS } from '../../lib/look';
-import { imageFrameStyle, normalizeImageFrame } from '../../lib/image-frame';
+import { imageFrameStyle, normalizeImageFrame, panImageFrame, edgeColor, fitZoomOut, MIN_ZOOM, MAX_ZOOM, type ImageFrame } from '../../lib/image-frame';
 import { youtubeCover, videoRatio } from '../../lib/media';
 import { icon } from '../../lib/icons';
 import { platform } from '../../lib/platforms';
@@ -40,6 +40,9 @@ export class VisualCanvas {
   private detailsOpen = false;
   private guides: Guides | null = null;
   private freeDragging = false;
+  /** Moving the picture inside its frame (double-click a picture, or Move picture): drags pan it, the wheel zooms. */
+  private cropping = false;
+  private wheelEnd = 0;
   private toolTap = 0;
   private clip = '';
   /** Several items selected (box, Shift+click or a group): their ids. Empty for a single selection. */
@@ -96,6 +99,7 @@ export class VisualCanvas {
       const block = target.closest<HTMLElement>('[data-block-id]');
       if (!block) { if (e.pointerType === 'mouse') this.boxSelect(e); return; }
       const id = block.dataset.blockId!;
+      if (this.cropping && id === this.selection?.id) { this.panImage(e, block); return; }
       if (e.shiftKey) return; // Shift+click adds to the selection (see click)
       if (this.multi.includes(id) || this.groupOf(id).length > 1) {
         pressToDrag(e, () => {
@@ -141,7 +145,12 @@ export class VisualCanvas {
       if (this.groupOf(id).length > 1 && !this.multi.includes(id)) { this.selectMany(this.groupOf(id), id); return; }
       if (this.multi.length > 1 && this.multi.includes(id)) { this.selectMany(this.multi, id); return; }
       // A second tap on what is already selected (or a double-click) opens its editor.
-      if (current && current.id === id && current.part === part && current.socialId === socialId) { this.editSelection(e); return; }
+      if (current && current.id === id && current.part === part && current.socialId === socialId) {
+        if (this.cropping) return;
+        const picture = this.image()?.img?.parentElement;
+        if (picture?.contains(target)) this.startCrop(); else this.editSelection(e);
+        return;
+      }
       this.select({ id, ...(part ? { part } : {}), ...(socialId ? { socialId } : {}) });
     };
     const key = (e: KeyboardEvent) => {
@@ -152,7 +161,7 @@ export class VisualCanvas {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') { e.preventDefault(); this.group(!e.shiftKey); return; }
       if ((e.ctrlKey || e.metaKey) && ['[', ']', '{', '}'].includes(e.key)) { e.preventDefault(); const up = e.key === ']' || e.key === '}'; this.layer(e.shiftKey ? (up ? 'front' : 'back') : up ? 'forward' : 'backward'); return; }
       if (!this.enabled || !this.selection) return;
-      if (e.key === 'Escape') { e.preventDefault(); if (this.busy) this.stopGesture?.(); else this.select(null); }
+      if (e.key === 'Escape') { e.preventDefault(); if (this.busy) this.stopGesture?.(); else if (this.cropping) this.stopCrop(); else this.select(null); }
       if (this.busy) return;
       if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); this.deleteSelection(); return; }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !this.doc?.getSelection()?.toString()) { if (this.copySelection()) e.preventDefault(); return; }
@@ -165,6 +174,19 @@ export class VisualCanvas {
     doc.addEventListener('click', click, true);
 
     doc.addEventListener('keydown', key);
+    // While moving a picture, scrolling (or pinching a trackpad) over it zooms it in or out.
+    const wheel = (e: WheelEvent) => {
+      if (!this.enabled || !this.cropping || this.busy || !this.element()?.contains(e.target as Node)) return;
+      const image = this.image(); if (!image) return;
+      e.preventDefault();
+      this.history.begin();
+      const f = normalizeImageFrame(image.frame);
+      this.paintImage({ ...f, zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, f.zoom * Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .002)))) });
+      const slider = this.o.inspector.querySelector<HTMLInputElement>('[data-control="Zoom"]');
+      if (slider) { slider.value = String(normalizeImageFrame(image.frame).zoom); slider.closest('label')!.querySelector('output')!.textContent = `${Math.round(normalizeImageFrame(image.frame).zoom * 100)}%`; }
+      clearTimeout(this.wheelEnd); this.wheelEnd = window.setTimeout(() => this.finish(false), 350);
+    };
+    doc.addEventListener('wheel', wheel, { passive: false });
     let positionFrame = 0;
     const update = () => {
       if (!this.enabled || positionFrame) return;
@@ -174,7 +196,7 @@ export class VisualCanvas {
     const observer = new ResizeObserver(update); observer.observe(doc.querySelector('.stack')!);
     this.dispose = () => {
       win.cancelAnimationFrame(positionFrame);
-      this.stopGesture?.(); socialStarts.forEach((remove) => remove()); observer.disconnect(); doc.removeEventListener('pointerdown', press); doc.removeEventListener('contextmenu', menu); doc.removeEventListener('click', click, true); doc.removeEventListener('keydown', key);
+      this.stopGesture?.(); socialStarts.forEach((remove) => remove()); observer.disconnect(); doc.removeEventListener('pointerdown', press); doc.removeEventListener('contextmenu', menu); doc.removeEventListener('click', click, true); doc.removeEventListener('keydown', key); doc.removeEventListener('wheel', wheel);
       win.removeEventListener('scroll', update); win.removeEventListener('resize', update); ui.remove(); style.remove(); this.guides?.remove(); this.guides = null;
     };
     if (this.pendingNew) {
@@ -359,9 +381,9 @@ export class VisualCanvas {
     return best;
   }
   private block() { return this.o.config().blocks.find((b) => b.id === this.selection?.id); }
-  private select(selection: Selection | null) { this.selection = selection; this.multi = []; this.position(); this.inspector(); }
+  private select(selection: Selection | null) { if (selection?.id !== this.selection?.id || selection?.part !== this.selection?.part) this.cropping = false; this.selection = selection; this.multi = []; this.position(); this.inspector(); }
   /** Several items at once: they are outlined together and move, copy, delete and group as one. */
-  private selectMany(ids: string[], main = ids[0]) { this.selection = { id: main }; this.multi = [...new Set(ids)]; this.position(); this.inspector(); }
+  private selectMany(ids: string[], main = ids[0]) { this.cropping = false; this.selection = { id: main }; this.multi = [...new Set(ids)]; this.position(); this.inspector(); }
   /** The item and every item grouped with it. */
   private groupOf(id: string) {
     const blocks = this.o.config().blocks, g = blocks.find((b) => b.id === id)?.group;
@@ -491,13 +513,14 @@ export class VisualCanvas {
   }
   private position() {
     if (!this.doc || !this.ui) return;
-    this.doc.querySelectorAll('.canvas-selected,.canvas-part-selected').forEach((el) => el.classList.remove('canvas-selected', 'canvas-part-selected'));
+    this.doc.querySelectorAll('.canvas-selected,.canvas-part-selected,.canvas-cropping').forEach((el) => el.classList.remove('canvas-selected', 'canvas-part-selected', 'canvas-cropping'));
     const target = this.target();
     this.markMany(this.enabled ? this.multi : []);
     this.ui.hidden = !this.enabled || !target || this.multi.length > 1; // several items: no resize handles, drag any of them
     this.ui.classList.toggle('is-social', !!this.selection?.socialId);
     if (!this.enabled || !target) return;
     target.classList.add(this.selection?.part || this.selection?.socialId ? 'canvas-part-selected' : 'canvas-selected');
+    if (this.cropping) { target.classList.add('canvas-cropping'); this.ui.hidden = true; return; } // the handles would get in the way of dragging the picture
     const noResize = !!this.selection?.socialId || this.selection?.part === 'name';
     this.ui.querySelector<HTMLElement>('.canvas-resize')!.hidden = noResize;
     this.ui.querySelectorAll<HTMLElement>('.canvas-side').forEach((handle) => { handle.hidden = noResize || !!this.selection?.part; }); // photo and cover use the right handle
@@ -674,6 +697,48 @@ export class VisualCanvas {
       if (this.guidesOn) this.guides!.show({ left: start.left + mx, right: start.right + mx, top: start.top + my, bottom: start.bottom + my }, others, page, snap);
     }, () => { this.freeDragging = false; this.guides?.clear(); }, handle);
   }
+  /** Shows a new framing on the page right away (every copy of the picture) and keeps it. A zoomed-out picture gets its
+   * edge color around it, unless a color was chosen. */
+  private paintImage(frame: ImageFrame) {
+    const image = this.image(); if (!image) return;
+    const f = normalizeImageFrame(frame);
+    if (!f.bg && (f.zoom < 1 || f.fit === 'contain') && image.img) { const c = edgeColor(image.img); if (c) f.bg = c; }
+    image.set(f);
+    const pictures = image.img?.closest('[data-profile-part]')?.querySelectorAll<HTMLImageElement>('img') ?? (image.img ? [image.img] : []);
+    pictures.forEach((img) => { img.style.cssText = imageFrameStyle(f); fitZoomOut(img); });
+    const color = this.o.inspector.querySelector<HTMLInputElement>('[data-control="around"]');
+    if (color) { color.value = f.bg ?? '#000000'; color.closest('label')!.hidden = f.zoom >= 1 && f.fit === 'cover'; }
+  }
+  private startCrop() {
+    if (!this.image()?.img) return;
+    this.cropping = true; this.position(); this.inspector();
+  }
+  private stopCrop() { this.cropping = false; this.position(); this.inspector(); }
+  /** Drags the picture inside its frame, like moving a photo in a Canva frame. */
+  private panImage(event: PointerEvent, handle: HTMLElement) {
+    const image = this.image(), img = image?.img; if (!image || !img || !img.naturalWidth) return;
+    const start = normalizeImageFrame(image.frame), x = event.clientX, y = event.clientY;
+    this.gesture(event, (e) => {
+      this.paintImage(panImageFrame(start, e.clientX - x, e.clientY - y, img.clientWidth, img.clientHeight, img.naturalWidth, img.naturalHeight));
+    }, () => {}, handle);
+  }
+  private cropControls() {
+    const image = this.image()!, f = normalizeImageFrame(image.frame);
+    const color = h('input', { type: 'color', value: f.bg ?? '#000000', 'data-control': 'around', 'aria-label': 'Color around the picture',
+      oninput: (e: Event) => { this.history.begin(); this.paintImage({ ...normalizeImageFrame(image.frame), bg: (e.target as HTMLInputElement).value }); },
+      onchange: () => this.finish(false) }) as HTMLInputElement;
+    const around = h('label', { class: 'canvas-around' }, h('span', {}, 'Color around the picture'), color);
+    around.hidden = f.zoom >= 1 && f.fit === 'cover';
+    return [
+      h('p', { class: 'canvas-help' }, 'Drag the picture to move it inside its frame. Scroll or pinch over it to zoom: below 100% you see more of it, with a color around it.'),
+      this.range('Zoom', f.zoom, MIN_ZOOM, MAX_ZOOM, .01, (zoom) => this.paintImage({ ...normalizeImageFrame(image.frame), zoom }), (v) => `${Math.round(v * 100)}%`, (n) => n / 100),
+      around,
+      segmented([{ value: 'cover', label: 'Fill frame' }, { value: 'contain', label: 'Whole image' }], f.fit, (fit) => this.action(() => this.paintImage({ ...normalizeImageFrame(image.frame), fit, zoom: 1 }))),
+      h('div', { class: 'canvas-actions' },
+        h('button', { type: 'button', class: 'canvas-done', onclick: () => this.stopCrop() }, 'Done'),
+        h('button', { type: 'button', onclick: () => this.action(() => this.paintImage({ x: 50, y: 50, zoom: 1, fit: f.fit })) }, 'Reset picture')),
+    ];
+  }
   private title() {
     if (this.multi.length > 1) return `${this.multi.length} items`;
     const b = this.block(), cfg = this.o.config();
@@ -837,6 +902,7 @@ export class VisualCanvas {
         }, (v) => `${v}px`));
       return;
     }
+    if (this.cropping && this.image()) { this.o.inspector.replaceChildren(tools, ...this.cropControls()); return; }
     if (b.type === 'social' && this.selection?.socialId) {
       const position = this.socialElements().findIndex((item) => item.dataset.socialId === this.selection?.socialId);
       this.o.inspector.replaceChildren(tools,
@@ -866,6 +932,7 @@ export class VisualCanvas {
           round: !!crop?.classList.contains('avatar'), aspect: crop && crop.clientHeight ? crop.clientWidth / crop.clientHeight : undefined,
           onChange: (frame) => { image.set(frame); this.o.commit(false); }, onFinish: () => this.finish() });
       }, title: 'Adjust image: zoom and position' }, 'Adjust'),
+      image && h('button', { type: 'button', onclick: () => this.startCrop(), title: 'Drag the picture right on the page; scroll to zoom (or double-click the picture)' }, '✋ Move picture'),
       h('button', { type: 'button', 'aria-label': 'Move selected item up', onclick: () => this.nudge(-1) }, '↑'),
       h('button', { type: 'button', 'aria-label': 'Move selected item down', onclick: () => this.nudge(1) }, '↓'));
     const resizeProfile = b.type === 'profile' && !!this.selection?.part && this.selection.part !== 'name';
@@ -877,11 +944,7 @@ export class VisualCanvas {
     const width = h('div', { class: 'canvas-widths' }, [ { label: 'Full', span: 12 }, { label: 'Half', span: 6 }, { label: 'Third', span: 4 } ].map((o) => h('button', { type: 'button', class: this.span() === o.span ? 'on' : '', onclick: () => this.action(() => this.applySpan(o.span, false)) }, o.label)));
     const details = h('details', { class: 'canvas-details', open: this.detailsOpen, ontoggle: (e: Event) => { this.detailsOpen = (e.target as HTMLDetailsElement).open; } }, h('summary', {}, 'More design options'),
       segmented([{ value: 'auto', label: 'Flow' }, { value: 'left', label: 'Left' }, { value: 'center', label: 'Center' }, { value: 'right', label: 'Right' }], b.design?.align ?? 'auto', (align) => this.action(() => { b.design = { span: this.span(), align }; this.applySpan(b.design.span, false); })),
-      image && this.range('Image zoom', normalizeImageFrame(image.frame).zoom, normalizeImageFrame(image.frame).fit === 'cover' ? 1 : .5, 4, .01, (zoom) => {
-        const f = normalizeImageFrame({ ...image.frame, zoom }); image.set(f);
-        const pictures = image.img?.closest('[data-profile-part]')?.querySelectorAll<HTMLImageElement>('img') ?? (image.img ? [image.img] : []);
-        pictures.forEach((img) => { img.style.cssText = imageFrameStyle(f); });
-      }, (v) => `${Math.round(v * 100)}%`, (n) => n / 100),
+      image && this.range('Image zoom', normalizeImageFrame(image.frame).zoom, MIN_ZOOM, MAX_ZOOM, .01, (zoom) => this.paintImage({ ...normalizeImageFrame(image.frame), zoom }), (v) => `${Math.round(v * 100)}%`, (n) => n / 100),
       b.type === 'youtube' && segmented([{ value: 'landscape', label: '16:9' }, { value: 'wide', label: 'Wide' }, { value: 'square', label: 'Square' }], b.videoAspect ?? 'landscape', (aspect) => this.action(() => {
         b.videoAspect = aspect; this.element()?.querySelector<HTMLElement>('.video-player')?.style.setProperty('--video-aspect', videoRatio(aspect));
       })),

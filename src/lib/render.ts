@@ -1,5 +1,5 @@
 import { lookVars, lookColors, themeColorMeta, FONTS, fontLink } from './look';
-import { imageFrameStyle } from './image-frame';
+import { imageFrameStyle, ZOOM_OUT_SCRIPT } from './image-frame';
 import { normalizeButtonShape, normalizeButtonStyle } from './button-shape';
 import { tileAttributes, tileTextStyle } from './tile-style';
 import { socialKey } from './social-order';
@@ -125,6 +125,7 @@ ${revealScript(cfg.look.reveal, cfg.look.revealDuration, cfg.look.revealRepeat, 
 ${MEDIA_SCRIPT}
 ${FIT_SCRIPT}
 ${FLOAT_SCRIPT}
+${ZOOM_OUT_SCRIPT}
 ${cfg.look.music || cfg.look.disco || cfg.blocks.some((b) => b.type === 'voice' && !b.hidden) ? AUDIO_SCRIPT : ''}
 ${cfg.blocks.some((b) => b.type === 'voice' && !b.hidden && safeAudio(b.audio)) ? VOICE_SCRIPT : ''}
 ${cfg.blocks.some((b) => b.type === 'file' && !b.hidden && safeFile(b.file)?.startsWith('data:')) ? FILE_SCRIPT : ''}
@@ -371,6 +372,16 @@ window.yourlinkiFloat = () => {
   const measure = () => {
   const stack = document.querySelector('.stack'); if (!stack) return;
   stack.style.minHeight = '';
+  // An open Link Menu keeps its closed size in the layout while everything is measured; afterwards everything below it
+  // (items in the column and free items alike) moves down by the height of its list, so nothing ends up under it.
+  stack.querySelectorAll('[data-pushed]').forEach((el) => {
+    el.removeAttribute('data-pushed'); el.style.removeProperty('--push');
+    if (el.hasAttribute('data-float') && !el.hasAttribute('data-anchor')) el.style.top = '';
+  });
+  const menus = [...stack.querySelectorAll('.link-menu')];
+  menus.forEach((m) => m.style.removeProperty('height'));
+  const open = menus.filter((m) => m.open && m.getClientRects().length);
+  open.forEach((m) => m.style.setProperty('height', m.querySelector('summary').offsetHeight + 'px', 'important'));
   // A free item placed on another item (its anchor) keeps its spot on it: x and width are shares of the anchor's width,
   // y is measured from the anchor's top. So it follows the anchor when a template, the screen or the content changes.
   const box = stack.getBoundingClientRect();
@@ -389,8 +400,29 @@ window.yourlinkiFloat = () => {
     el.style.top = (r.top - box.top + (el.hasAttribute('data-sticker') ? num('--fy') / 100 * r.height : num('--fy'))) + 'px';
     el.style.width = width + 'px';
   });
-  let bottom = 0;
+  let bottom = 0, flowPush = 0;
+  if (open.length) {
+    const drops = open.map((m) => { const list = m.querySelector('.menu-links'); return { m, at: m.getBoundingClientRect().bottom - box.top - 4, by: list ? list.offsetHeight : 0 }; });
+    const pushOf = (el) => { const top = el.getBoundingClientRect().top - box.top; return drops.reduce((sum, d) => sum + (d.m !== el && !d.m.contains(el) && !el.contains(d.m) && top >= d.at ? d.by : 0), 0); };
+    drops.forEach((d) => { bottom = Math.max(bottom, d.at + d.by); });
+    // Items in the column move with translate (a group of links lays its items out on the page grid itself, and moving a
+    // container holding free items would move their reference point, so those move item by item).
+    const flow = [];
+    [...stack.children].forEach((el) => {
+      if (el.hasAttribute('data-float')) return;
+      if (getComputedStyle(el).display === 'contents' || el.querySelector(':scope > [data-float]')) flow.push(...[...el.children].filter((c) => !c.hasAttribute('data-float')));
+      else flow.push(el);
+    });
+    const floats = [...stack.querySelectorAll('[data-float]')];
+    const moves = [...flow, ...floats].map((el) => [el, pushOf(el)]).filter(([, by]) => by > 0);
+    moves.forEach(([el, by]) => {
+      el.setAttribute('data-pushed', '');
+      if (el.hasAttribute('data-float')) el.style.top = (parseFloat(getComputedStyle(el).top) || 0) + by + 'px';
+      else { el.style.setProperty('--push', by + 'px'); flowPush = Math.max(flowPush, by); }
+    });
+  }
   stack.querySelectorAll('[data-float]').forEach((el) => { bottom = Math.max(bottom, el.offsetTop + el.offsetHeight); });
+  if (flowPush) bottom = Math.max(bottom, stack.offsetHeight + flowPush - 24);
   if (bottom) stack.style.minHeight = bottom + 24 + 'px';
   };
   if (window.yourlinkiMeasure) window.yourlinkiMeasure(measure); else measure();

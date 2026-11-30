@@ -421,7 +421,7 @@ html.canvas-editing .reveal-pending { opacity: 1 !important; }
 /* "Space above" chosen per item: it moves by that much and everything below follows. */
 .stack [data-offset] { margin-bottom: var(--offset, 0); align-self: start; }
 /* Space above and free position both move the item; only Space above moves the items below it too. */
-.stack :is([data-offset], [data-free]) { translate: var(--dx, 0px) calc(var(--offset, 0px) + var(--dy, 0px)); }
+.stack :is([data-offset], [data-free], [data-pushed]) { translate: var(--dx, 0px) calc(var(--offset, 0px) + var(--dy, 0px) + var(--push, 0px)); }
 .stack [data-free] { position: relative; z-index: 3; }
 
 /* A tagline right under the name reads as its subtitle, not as a separate item. */
@@ -733,6 +733,8 @@ html, body { overflow-x: hidden; }
 .link-menu[open] .menu-chevron { transform: rotate(180deg); }
 .link-menu::details-content { block-size: 0; overflow: clip; transition: block-size .36s cubic-bezier(.2, .8, .2, 1), content-visibility .36s allow-discrete; }
 .link-menu[open]::details-content { block-size: auto; }
+/* Closing is instant: the items below move back up at once, so the list never slides over them. */
+.link-menu:not([open])::details-content { transition: none; }
 .menu-links { display: grid; gap: 8px; padding-top: 8px; }
 .menu-links .row-link { min-height: 48px; padding: 11px 16px; font-size: 15px; }
 .link-menu[open] .menu-links > * { animation: menu-in .32s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(var(--n, 0) * 40ms); }

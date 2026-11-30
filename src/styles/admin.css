@@ -607,3 +607,7 @@ button.row:active { transition-duration: 0s; }
 .align-btn.on { background: var(--card); color: var(--blue); box-shadow: 0 1px 3px #0002; }
 .align-btn:disabled { opacity: .35; cursor: default; }
 .align-sep { width: 1px; height: 18px; background: var(--sep); margin: 0 3px; }
+.canvas-around { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; font-size: 11px; color: var(--sec); }
+.canvas-around[hidden] { display: none; }
+.canvas-around input[type="color"] { width: 40px; height: 26px; padding: 0; border: 1px solid var(--sep, #0002); border-radius: 7px; background: none; cursor: pointer; }
+.canvas-done { font-weight: 600; }

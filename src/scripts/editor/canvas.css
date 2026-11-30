@@ -52,3 +52,6 @@ html.canvas-editing .canvas-typing [contenteditable="true"] { outline: none; car
 /* Several items selected: each outlined; the selection box while dragging on empty space. */
 html.canvas-editing .canvas-multi { outline: 1.5px solid #007aff !important; outline-offset: 3px; }
 .canvas-marquee { position: absolute; z-index: 160; pointer-events: none; border: 1px solid #007aff; background: #007aff1a; border-radius: 2px; }
+/* Moving a picture inside its frame: a purple frame, and every drag pans the picture. */
+html.canvas-editing .canvas-cropping { outline: 2px solid #8b3dff !important; outline-offset: 3px; touch-action: none; }
+html.canvas-editing .canvas-cropping, html.canvas-editing .canvas-cropping * { cursor: move !important; }
